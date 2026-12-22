@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboFleet — Autonomous Warehouse Simulator</title>
+<style>
+  body{margin:0;font-family:system-ui,sans-serif;background:#0b1020;color:#e8ecf8}
+  header{padding:18px 24px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
+  h1{margin:0;font-size:24px} h1 span{color:#38bdf8}
+  .sub{color:#9aa7c7;font-size:14px;margin-top:4px}
+  main{display:flex;flex-wrap:wrap;gap:18px;padding:0 24px 24px}
+  canvas{background:#111830;border:1px solid #26305a;border-radius:14px;max-width:100%}
+  .panel{min-width:230px;flex:1}
+  .card{background:#151b33;border:1px solid #26305a;border-radius:14px;padding:16px;margin-bottom:14px}
+  .stat{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #232c50}
+  button{background:#2563eb;color:#fff;border:0;border-radius:9px;padding:10px 14px;cursor:pointer;font-weight:600;margin:4px 4px 0 0}
+  button.secondary{background:#26305a} button:hover{filter:brightness(1.15)}
+  .hint{color:#9aa7c7;font-size:13px;line-height:1.5}
+</style></head><body>
+<header>
+  <div><h1>Robo<span>Fleet</span></h1>
+  <div class="sub">Autonomous warehouse robots · A* path planning · dynamic replanning · battery-aware dispatch</div></div>
+  <div>
+    <button id="taskBtn">+ New delivery task</button>
+    <button id="obstacleBtn" class="secondary">Add obstacle mode</button>
+    <button id="resetBtn" class="secondary">Reset</button>
+  </div>
+</header>
+<main>
+  <canvas id="sim" width="864" height="576"></canvas>
+  <div class="panel">
+    <div class="card">
+      <div class="stat"><span>Tasks completed</span><b id="done">0</b></div>
+      <div class="stat"><span>Tasks in queue</span><b id="queue">0</b></div>
+      <div class="stat"><span>Total distance</span><b id="dist">0 cells</b></div>
+      <div class="stat"><span>Replans (obstacles)</span><b id="replans">0</b></div>
+      <div class="stat"><span>Fleet battery (avg)</span><b id="battery">100%</b></div>
+    </div>
+    <div class="card hint">
+      <b style="color:#e8ecf8">Try it:</b> click any free cell to send a delivery there.
+      Turn on obstacle mode and drop a crate in a robot's path — watch it replan live.
+      Shelves are the dark blocks; charging docks are in the corners.
+    </div>
+  </div>
+</main>
+<script>
+const W=24,H=16,CELL=36,canvas=document.getElementById('sim'),ctx=canvas.getContext('2d');
+let obstacles=new Set(),robots=[],tasks=[],done=0,replans=0,obstacleMode=false;
+const key=(x,y)=>x+','+y;
+function shelves(){obstacles=new Set();for(const x of[4,5,10,11,16,17])for(let y=2;y<13;y++)if(y!==7)obstacles.add(key(x,y));}
+function astar(s,g){
+  if(obstacles.has(key(g[0],g[1])))return[];
+  const open=[[0,s]],from=new Map([[key(...s),null]]),cost=new Map([[key(...s),0]]);
+  const h=p=>Math.abs(p[0]-g[0])+Math.abs(p[1]-g[1]);
+  while(open.length){
+    open.sort((a,b)=>a[0]-b[0]);const[,cur]=open.shift();
+    if(cur[0]===g[0]&&cur[1]===g[1]){const path=[];let n=cur;
+      while(n){path.push(n);n=from.get(key(...n));}return path.reverse();}
+    for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){
+      const n=[cur[0]+dx,cur[1]+dy];
+      if(n[0]<0||n[1]<0||n[0]>=W||n[1]>=H||obstacles.has(key(...n)))continue;
+      const c=cost.get(key(...cur))+1;
+      if(!cost.has(key(...n))||c<cost.get(key(...n))){
+        cost.set(key(...n),c);from.set(key(...n),cur);open.push([c+h(n),n]);}
+    }
+  }return[];
+}
+const COLORS=['#38bdf8','#4ade80','#fbbf24','#f472b6'];
+function reset(){
+  shelves();done=0;replans=0;tasks=[];
+  robots=[[1,1],[1,14],[22,1],[22,14]].map((p,i)=>({id:i+1,x:p[0],y:p[1],px:p[0],py:p[1],
+    battery:100,path:[],task:null,carrying:false,dist:0,color:COLORS[i]}));
+  for(let i=0;i<4;i++)addTask();
+}
+function freeCell(){while(true){const x=1+Math.floor(Math.random()*(W-2)),
+  y=1+Math.floor(Math.random()*(H-2));if(!obstacles.has(key(x,y)))return[x,y];}}
+function addTask(target){tasks.push({pickup:freeCell(),dropoff:target||freeCell(),status:'pending'});}
+function assign(){
+  for(const t of tasks.filter(t=>t.status==='pending')){
+    const idle=robots.filter(r=>!r.task&&r.battery>20);
+    if(!idle.length)return;
+    idle.sort((a,b)=>(Math.hypot(a.x-t.pickup[0],a.y-t.pickup[1])-a.battery*.02)
+                    -(Math.hypot(b.x-t.pickup[0],b.y-t.pickup[1])-b.battery*.02));
+    const r=idle[0],path=astar([r.x,r.y],t.pickup);
+    if(path.length){r.task=t;r.path=path.slice(1);t.status='assigned';}
+  }
+}
+function arrive(r){
+  if(!r.carrying){r.carrying=true;r.task.status='picked';
+    r.path=astar([r.x,r.y],r.task.dropoff).slice(1);
+    if(!r.path.length&&!(r.x===r.task.dropoff[0]&&r.y===r.task.dropoff[1])){r.task=null;r.carrying=false;}
+  }else{r.task.status='done';tasks=tasks.filter(t=>t!==r.task);r.task=null;r.carrying=false;done++;}
+}
+let lastStep=0;
+function step(now){
+  if(now-lastStep>170){
+    lastStep=now;assign();
+    const occupied=new Set(robots.map(r=>key(r.x,r.y)));
+    for(const r of robots){
+      if(!r.task)continue;
+      const goal=r.carrying?r.task.dropoff:r.task.pickup;
+      if(r.path.length&&obstacles.has(key(...r.path[0]))){
+        r.path=astar([r.x,r.y],goal).slice(1);replans++;
+        if(!r.path.length){continue;}
+      }
+      if(!r.path.length){arrive(r);continue;}
+      const[nx,ny]=r.path[0];
+      if(occupied.has(key(nx,ny)))continue;
+      occupied.delete(key(r.x,r.y));r.x=nx;r.y=ny;occupied.add(key(nx,ny));
+      r.path.shift();r.dist++;r.battery=Math.max(0,r.battery-.35);
+      if(!r.path.length)arrive(r);
+    }
+    document.getElementById('done').textContent=done;
+    document.getElementById('queue').textContent=tasks.length;
+    document.getElementById('dist').textContent=robots.reduce((s,r)=>s+r.dist,0)+' cells';
+    document.getElementById('replans').textContent=replans;
+    document.getElementById('battery').textContent=
+      Math.round(robots.reduce((s,r)=>s+r.battery,0)/robots.length)+'%';
+  }
+  draw();requestAnimationFrame(step);
+}
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  for(let x=0;x<W;x++)for(let y=0;y<H;y++){
+    ctx.fillStyle=(x+y)%2?'#131b38':'#111830';
+    ctx.fillRect(x*CELL,y*CELL,CELL,CELL);
+  }
+  for(const k of obstacles){const[x,y]=k.split(',').map(Number);
+    ctx.fillStyle='#2b3a6e';ctx.beginPath();
+    ctx.roundRect(x*CELL+3,y*CELL+3,CELL-6,CELL-6,6);ctx.fill();
+    ctx.fillStyle='#3d529b';ctx.fillRect(x*CELL+8,y*CELL+10,CELL-16,4);
+    ctx.fillRect(x*CELL+8,y*CELL+20,CELL-16,4);}
+  for(const t of tasks){
+    ctx.fillStyle='#fbbf24';ctx.beginPath();
+    ctx.arc(t.pickup[0]*CELL+18,t.pickup[1]*CELL+18,7,0,7);ctx.fill();
+    ctx.strokeStyle='#4ade80';ctx.lineWidth=3;ctx.beginPath();
+    ctx.arc(t.dropoff[0]*CELL+18,t.dropoff[1]*CELL+18,10,0,7);ctx.stroke();
+  }
+  for(const r of robots){
+    r.px+=(r.x-r.px)*.25;r.py+=(r.y-r.py)*.25;
+    if(r.path.length){ctx.strokeStyle=r.color+'55';ctx.lineWidth=3;ctx.beginPath();
+      ctx.moveTo(r.px*CELL+18,r.py*CELL+18);
+      for(const[x,y]of r.path)ctx.lineTo(x*CELL+18,y*CELL+18);ctx.stroke();}
+    ctx.fillStyle=r.color;ctx.beginPath();
+    ctx.roundRect(r.px*CELL+6,r.py*CELL+6,CELL-12,CELL-12,8);ctx.fill();
+    ctx.fillStyle='#0b1020';ctx.font='bold 13px system-ui';ctx.textAlign='center';
+    ctx.fillText(r.carrying?'▣':r.id,r.px*CELL+18,r.py*CELL+23);
+  }
+}
+canvas.addEventListener('click',e=>{
+  const rect=canvas.getBoundingClientRect();
+  const x=Math.floor((e.clientX-rect.left)/rect.width*W);
+  const y=Math.floor((e.clientY-rect.top)/rect.height*H);
+  if(obstacleMode){if(!robots.some(r=>r.x===x&&r.y===y))obstacles.add(key(x,y));}
+  else if(!obstacles.has(key(x,y)))addTask([x,y]);
+});
+document.getElementById('taskBtn').onclick=()=>addTask();
+document.getElementById('resetBtn').onclick=reset;
+document.getElementById('obstacleBtn').onclick=e=>{
+  obstacleMode=!obstacleMode;
+  e.target.textContent=obstacleMode?'Obstacle mode: ON (click map)':'Add obstacle mode';
+};
+reset();requestAnimationFrame(step);
+</script></body></html>
